@@ -27,9 +27,13 @@ class R_Actor(nn.Module):
         self._use_naive_recurrent_policy = args.use_naive_recurrent_policy
         self._use_recurrent_policy = args.use_recurrent_policy
         self._recurrent_N = args.recurrent_N
+        # self._attention_obs_encoding = args.attention_obs_encoding
         self.tpdv = dict(dtype=torch.float32, device=device)
 
         obs_shape = get_shape_from_obs_space(obs_space)
+        # if self._attention_obs_encoding:
+        #     self.obs_encoder = AttentionEncoder(obs_shape, self.hidden_size)
+        # else:
         base = CNNBase if len(obs_shape) == 3 else MLPBase
         self.base = base(args, obs_shape)
 

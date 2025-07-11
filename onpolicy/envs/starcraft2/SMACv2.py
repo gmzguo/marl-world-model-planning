@@ -2,16 +2,37 @@ from smacv2.env.starcraft2.wrapper import StarCraftCapabilityEnvWrapper # origin
 import random
 from gym.spaces import Discrete
 import numpy as np
+import yaml,os
+# from pathlib import Path
+def load_config_args(env_config_path, **kwargs):
+    scenario_path = env_config_path
+    with open(scenario_path, "r") as f:
+        scenario_args = yaml.load(f, Loader=yaml.FullLoader)
+    scenario_args.update(kwargs)
+    return scenario_args
+
+def get_scenario_path(all_args):
+    all_names =  [name for name in os.listdir(all_args.env_config_base)]
+    race = all_args.map_name.split('_')[-1]
+    units = all_args.units.split('v')
+    assert len(units) == 2, "Units must be in the format of 'XvY'"
+    env_name = f"{race}_{units[0]}_vs_{units[1]}.yaml"
+    assert env_name in all_names, f"Scenario {env_name} not found in {all_args.env_config_base}"
+    return os.path.join(all_args.env_config_base, env_name)
 
 class SMACv2(StarCraftCapabilityEnvWrapper):
-    def __init__(self, **kwargs):
-        super(SMACv2, self).__init__(obs_last_action=False, **kwargs)
+    def __init__(self, all_args, **kwargs):
+        # print(kwargs)
+        print(all_args)
+        env_config_path = get_scenario_path(all_args)
+        scenario_args = load_config_args(env_config_path, **kwargs)
+        super(SMACv2, self).__init__(**scenario_args["env_args"])
         self.action_space = []
         self.observation_space = []
         self.share_observation_space = []
         
         self.n_agents = self.env.n_agents
-
+        print(self.env.get_obs_size())
         for i in range(self.env.n_agents):
             self.action_space.append(Discrete(self.env.n_actions))
             self.observation_space.append([self.env.get_obs_size()])

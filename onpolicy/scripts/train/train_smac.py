@@ -61,7 +61,7 @@ def make_train_env(all_args):
                 env = SMAC(map_name=all_args.map_name)
             elif all_args.env_name == "SMACv2":
                 from onpolicy.envs.starcraft2.SMACv2 import SMACv2
-                env = SMACv2(capability_config=parse_smacv2_distribution(all_args), map_name=all_args.map_name)
+                env = SMACv2(all_args,capability_config=parse_smacv2_distribution(all_args), map_name=all_args.map_name)
             else:
                 print("Can not support the " + all_args.env_name + "environment.")
                 raise NotImplementedError
@@ -90,7 +90,7 @@ def make_eval_env(all_args):
                 env = SMAC(map_name=all_args.map_name)
             elif all_args.env_name == "SMACv2":
                 from onpolicy.envs.starcraft2.SMACv2 import SMACv2
-                env = SMACv2(capability_config=parse_smacv2_distribution(all_args), map_name=all_args.map_name)
+                env = SMACv2(all_args,capability_config=parse_smacv2_distribution(all_args), map_name=all_args.map_name)
             else:
                 print("Can not support the " + all_args.env_name + "environment.")
                 raise NotImplementedError
@@ -119,6 +119,7 @@ def parse_args(args, parser):
     parser.add_argument("--use_state_agent", action='store_false', default=True)
     parser.add_argument("--use_mustalive", action='store_false', default=True)
     parser.add_argument("--add_center_xy", action='store_false', default=True)
+    parser.add_argument("--env_config_base", type=str, default='/home/minzheguo/on-policy/onpolicy/envs/starcraft2/smacv2_configs')
 
     all_args = parser.parse_known_args(args)[0]
 
