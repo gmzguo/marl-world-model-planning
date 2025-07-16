@@ -124,7 +124,7 @@ class R_MAPPO():
                                                                               actions_batch, 
                                                                               masks_batch, 
                                                                               available_actions_batch,
-                                                                              active_masks_batch)
+                                                                              active_masks_batch,data_chunk_length=self.data_chunk_length)
         # actor update
         imp_weights = torch.exp(action_log_probs - old_action_log_probs_batch)
 

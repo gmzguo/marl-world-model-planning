@@ -14,7 +14,7 @@ class R_MAPPOPolicy:
     :param device: (torch.device) specifies the device to run on (cpu/gpu).
     """
 
-    def __init__(self, args, obs_space, cent_obs_space, act_space, device=torch.device("cpu")):
+    def __init__(self, args, obs_space, cent_obs_space, act_space, device=torch.device("cpu"),detailed_obs_size=None):
         self.device = device
         self.lr = args.lr
         self.critic_lr = args.critic_lr
@@ -25,7 +25,7 @@ class R_MAPPOPolicy:
         self.share_obs_space = cent_obs_space
         self.act_space = act_space
 
-        self.actor = R_Actor(args, self.obs_space, self.act_space, self.device)
+        self.actor = R_Actor(args, self.obs_space, self.act_space, self.device,detailed_obs_size=detailed_obs_size)
         self.critic = R_Critic(args, self.share_obs_space, self.device)
 
         self.actor_optimizer = torch.optim.Adam(self.actor.parameters(),
@@ -86,7 +86,7 @@ class R_MAPPOPolicy:
         return values
 
     def evaluate_actions(self, cent_obs, obs, rnn_states_actor, rnn_states_critic, action, masks,
-                         available_actions=None, active_masks=None):
+                         available_actions=None, active_masks=None,data_chunk_length=10):
         """
         Get action logprobs / entropy and value function predictions for actor update.
         :param cent_obs (np.ndarray): centralized input to the critic.
@@ -108,7 +108,7 @@ class R_MAPPOPolicy:
                                                                      action,
                                                                      masks,
                                                                      available_actions,
-                                                                     active_masks)
+                                                                     active_masks,data_chunk_length)
 
         values, _ = self.critic(cent_obs, rnn_states_critic, masks)
         return values, action_log_probs, dist_entropy

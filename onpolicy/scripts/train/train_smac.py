@@ -12,6 +12,13 @@ from onpolicy.envs.env_wrappers import ShareSubprocVecEnv, ShareDummyVecEnv
 
 """Train script for SMAC."""
 
+def get_smacv2_obs_structure(all_args):
+    """Get SMACv2 observation structure without full environment."""
+    # Create minimal environment to get sizes
+    from onpolicy.envs.starcraft2.SMACv2 import SMACv2
+    env = SMACv2(all_args, capability_config=parse_smacv2_distribution(all_args), map_name=all_args.map_name)
+    return env.get_detailed_obs_size()
+
 def parse_smacv2_distribution(args):
     units = args.units.split('v')
     distribution_config = {
@@ -48,8 +55,10 @@ def parse_smacv2_distribution(args):
     return distribution_config
 
 def make_train_env(all_args):
+    # detailed_obs_size = None
     def get_env_fn(rank):
         def init_env():
+            
             if all_args.env_name == "StarCraft2":
                 from onpolicy.envs.starcraft2.StarCraft2_Env import StarCraft2Env
                 env = StarCraft2Env(all_args)
@@ -91,6 +100,7 @@ def make_eval_env(all_args):
             elif all_args.env_name == "SMACv2":
                 from onpolicy.envs.starcraft2.SMACv2 import SMACv2
                 env = SMACv2(all_args,capability_config=parse_smacv2_distribution(all_args), map_name=all_args.map_name)
+                # all_args.detailed_obs_size = env.get_detailed_obs_size()
             else:
                 print("Can not support the " + all_args.env_name + "environment.")
                 raise NotImplementedError
@@ -120,7 +130,10 @@ def parse_args(args, parser):
     parser.add_argument("--use_mustalive", action='store_false', default=True)
     parser.add_argument("--add_center_xy", action='store_false', default=True)
     parser.add_argument("--env_config_base", type=str, default='/home/minzheguo/on-policy/onpolicy/envs/starcraft2/smacv2_configs')
-
+    parser.add_argument("--attention_obs_encoding", action='store_true', default=False)
+    parser.add_argument("--attention_num_heads", type=int, default=4)
+    parser.add_argument("--use_transformer_temporal", action='store_true', default=False)
+    parser.add_argument("--max_sequence_length", type=int, default=50)
     all_args = parser.parse_known_args(args)[0]
 
     return all_args
@@ -210,6 +223,7 @@ def main(args):
 
     # env
     envs = make_train_env(all_args)
+    # detailed_obs_size = envs.get_detailed_obs_size()
     eval_envs = make_eval_env(all_args) if all_args.use_eval else None
 
     if all_args.env_name == "SMAC":
@@ -221,6 +235,8 @@ def main(args):
     elif all_args.env_name == "SMACv2" or all_args.env_name == 'StarCraft2v2':
         from smacv2.env.starcraft2.maps import get_map_params
         num_agents = parse_smacv2_distribution(all_args)['n_units']
+        all_args.detailed_obs_size = get_smacv2_obs_structure(all_args)
+
 
     config = {
         "all_args": all_args,

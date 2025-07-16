@@ -32,11 +32,30 @@ class SMACv2(StarCraftCapabilityEnvWrapper):
         self.share_observation_space = []
         
         self.n_agents = self.env.n_agents
-        print(self.env.get_obs_size())
+        print(self.get_detailed_obs_size())
         for i in range(self.env.n_agents):
             self.action_space.append(Discrete(self.env.n_actions))
             self.observation_space.append([self.env.get_obs_size()])
             self.share_observation_space.append([self.env.get_state_size()])
+            
+    def get_detailed_obs_size(self):
+        """Returns the size of the observation."""
+        own_feats = self.env.get_obs_own_feats_size()
+        move_feats = self.env.get_obs_move_feats_size()
+
+        n_enemies, n_enemy_feats = self.env.get_obs_enemy_feats_size()
+        n_allies, n_ally_feats = self.env.get_obs_ally_feats_size()
+
+        enemy_feats = n_enemies * n_enemy_feats
+        ally_feats = n_allies * n_ally_feats
+
+        all_feats = move_feats + enemy_feats + ally_feats + own_feats
+
+        timestep_feats = 0
+        if self.env.obs_timestep_number:
+            timestep_feats = 1
+            all_feats += timestep_feats
+        return {"move_feats":[1,move_feats],"enemy_feats":[n_enemies,n_enemy_feats],"ally_feats":[n_allies,n_ally_feats],"own_feats":[1,own_feats]}
 
     def seed(self, seed):
         random.seed(seed)

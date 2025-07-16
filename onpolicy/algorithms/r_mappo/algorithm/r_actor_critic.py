@@ -17,7 +17,7 @@ class R_Actor(nn.Module):
     :param action_space: (gym.Space) action space.
     :param device: (torch.device) specifies the device to run on (cpu/gpu).
     """
-    def __init__(self, args, obs_space, action_space, device=torch.device("cpu")):
+    def __init__(self, args, obs_space, action_space, device=torch.device("cpu"),detailed_obs_size=None):
         super(R_Actor, self).__init__()
         self.hidden_size = args.hidden_size
 
@@ -27,18 +27,31 @@ class R_Actor(nn.Module):
         self._use_naive_recurrent_policy = args.use_naive_recurrent_policy
         self._use_recurrent_policy = args.use_recurrent_policy
         self._recurrent_N = args.recurrent_N
-        # self._attention_obs_encoding = args.attention_obs_encoding
+        self._attention_obs_encoding = args.attention_obs_encoding
+        self._attention_num_heads = args.attention_num_heads
         self.tpdv = dict(dtype=torch.float32, device=device)
-
+        self._detailed_obs_size = detailed_obs_size
+        self.encoders = nn.ModuleDict()
+        self._use_transformer_temporal = args.use_transformer_temporal
+        self._max_sequence_length = args.max_sequence_length
         obs_shape = get_shape_from_obs_space(obs_space)
-        # if self._attention_obs_encoding:
-        #     self.obs_encoder = AttentionEncoder(obs_shape, self.hidden_size)
-        # else:
-        base = CNNBase if len(obs_shape) == 3 else MLPBase
-        self.base = base(args, obs_shape)
+        if self._attention_obs_encoding:
+            for i, key in enumerate(detailed_obs_size.keys()):
+                self.encoders[key] = nn.Linear(detailed_obs_size[key][1], self.hidden_size)
+            self.base = nn.MultiheadAttention(self.hidden_size, self._attention_num_heads, batch_first=True)
+        else:
+            base = CNNBase if len(obs_shape) == 3 else MLPBase
+            self.base = base(args, obs_shape)
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
-            self.rnn = RNNLayer(self.hidden_size, self.hidden_size, self._recurrent_N, self._use_orthogonal)
+            if self._use_transformer_temporal:
+                encoder_layer = nn.TransformerEncoderLayer(d_model=self.hidden_size,dim_feedforward=self.hidden_size * 4, nhead=self._attention_num_heads)
+                self.rnn = nn.TransformerEncoder(encoder_layer, num_layers=self._recurrent_N)
+                self.pos_encoding = nn.Parameter(torch.randn(self._max_sequence_length, self.hidden_size)*0.1)
+                self.register_buffer("causal_mask", torch.triu(torch.ones(self._max_sequence_length, self._max_sequence_length),diagonal=1).bool())
+
+            else:
+                self.rnn = RNNLayer(self.hidden_size, self.hidden_size, self._recurrent_N, self._use_orthogonal)
 
         self.act = ACTLayer(action_space, self.hidden_size, self._use_orthogonal, self._gain, args)
 
@@ -64,17 +77,39 @@ class R_Actor(nn.Module):
         masks = check(masks).to(**self.tpdv)
         if available_actions is not None:
             available_actions = check(available_actions).to(**self.tpdv)
-
-        actor_features = self.base(obs)
+        if self._attention_obs_encoding:
+            lengths = [self._detailed_obs_size[key][0]*self._detailed_obs_size[key][1] for key in self.encoders.keys()]
+            indices = [0] + list(torch.cumsum(torch.tensor(lengths),dim=0))
+            obs_list = []
+            for i, key in enumerate(self.encoders.keys()):
+                curr_obs = obs[:,indices[i]:indices[i+1]].view(-1,self._detailed_obs_size[key][0],self._detailed_obs_size[key][1])
+                obs_list.append(self.encoders[key](curr_obs))
+            obs = torch.cat(obs_list, dim=1)
+            actor_features, attn_weights = self.base(obs, obs, obs)
+            actor_features = torch.mean(actor_features, dim=1)
+            # print(attn_weights.shape)
+        else:
+            actor_features = self.base(obs)
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
-            actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
+            if self._use_transformer_temporal:
+                x = actor_features.unsqueeze(0)
+                seq_len = x.size(0)
+                x  = x + self.pos_encoding[:seq_len].unsqueeze(1)
+
+                causal_mask = self.causal_mask[:seq_len,:seq_len]
+                actor_features= self.rnn(x,mask = causal_mask)
+                actor_features = actor_features.squeeze(0)
+                
+            else:
+                actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
+
 
         actions, action_log_probs = self.act(actor_features, available_actions, deterministic)
 
         return actions, action_log_probs, rnn_states
 
-    def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None):
+    def evaluate_actions(self, obs, rnn_states, action, masks, available_actions=None, active_masks=None,data_chunk_length=10):
         """
         Compute log probability and entropy of given actions.
         :param obs: (torch.Tensor) observation inputs into network.
@@ -97,11 +132,35 @@ class R_Actor(nn.Module):
 
         if active_masks is not None:
             active_masks = check(active_masks).to(**self.tpdv)
+        
+        if self._attention_obs_encoding:
+            lengths = [self._detailed_obs_size[key][0]*self._detailed_obs_size[key][1] for key in self.encoders.keys()]
+            indices = [0] + list(torch.cumsum(torch.tensor(lengths),dim=0))
+            obs_list = []
+            for i, key in enumerate(self.encoders.keys()):
+                curr_obs = obs[:,indices[i]:indices[i+1]].view(-1,self._detailed_obs_size[key][0],self._detailed_obs_size[key][1])
+                obs_list.append(self.encoders[key](curr_obs))
+            obs = torch.cat(obs_list, dim=1)
+            actor_features, attn_weights = self.base(obs, obs, obs)
+            actor_features = torch.mean(actor_features, dim=1)
 
-        actor_features = self.base(obs)
+            # print(attn_weights.shape)
+        else:
+            actor_features = self.base(obs)
 
         if self._use_naive_recurrent_policy or self._use_recurrent_policy:
-            actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
+            if self._use_transformer_temporal:
+                x = actor_features.reshape(data_chunk_length,-1,actor_features.size(-1))
+                seq_len = x.size(0)
+                x  = x + self.pos_encoding[:seq_len].unsqueeze(1)
+
+                causal_mask = self.causal_mask[:seq_len,:seq_len]
+                actor_features= self.rnn(x,mask = causal_mask)
+                actor_features = actor_features.reshape(-1,x.size(-1))
+                rnn_states = None
+                
+            else:
+                actor_features, rnn_states = self.rnn(actor_features, rnn_states, masks)
 
         if self.algo == "hatrpo":
             action_log_probs, dist_entropy ,action_mu, action_std, all_probs= self.act.evaluate_actions_trpo(actor_features,
