@@ -91,6 +91,10 @@ class Runner(object):
         else:
             self.trainer = TrainAlgo(self.all_args, self.policy, device = self.device)
         
+        # Setup world model if enabled (after trainer creation but before buffer)
+        if hasattr(self.trainer, 'setup_world_model'):
+            self.trainer.setup_world_model(share_observation_space, self.envs.action_space[0], self.num_agents)
+        
         # buffer
         self.buffer = SharedReplayBuffer(self.all_args,
                                         self.num_agents,

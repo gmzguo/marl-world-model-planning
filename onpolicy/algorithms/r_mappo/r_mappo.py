@@ -4,6 +4,7 @@ import torch.nn as nn
 from onpolicy.utils.util import get_gard_norm, huber_loss, mse_loss
 from onpolicy.utils.valuenorm import ValueNorm
 from onpolicy.algorithms.utils.util import check
+from onpolicy.algorithms.world_model.mappo_integration import MAPPOWorldModelAdapter
 
 class R_MAPPO():
     """
@@ -48,6 +49,10 @@ class R_MAPPO():
             self.value_normalizer = ValueNorm(1, device=self.device)
         else:
             self.value_normalizer = None
+
+        # Initialize world model adapter (will be set up later with proper dimensions)
+        self.world_model_adapter = None
+        self._world_model_args = args if hasattr(args, 'train_world_model') and args.train_world_model else None
 
     def cal_value_loss(self, values, value_preds_batch, return_batch, active_masks_batch):
         """
@@ -205,6 +210,25 @@ class R_MAPPO():
                 data_generator = buffer.feed_forward_generator(advantages, self.num_mini_batch)
 
             for sample in data_generator:
+                
+                # World model training before PPO update
+                world_model_info = {}
+                if self.world_model_adapter is not None and self.world_model_adapter.should_update_world_model():
+                    # Extract data from sample for world model training
+                    share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
+                    value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
+                    adv_targ, available_actions_batch = sample
+                    
+                    # Train world model using shared observations
+                    world_model_losses = self.world_model_adapter.train_world_model_step(
+                        share_obs_batch=share_obs_batch,
+                        actions_batch=actions_batch,
+                        rewards_batch=return_batch,  # Use returns as proxy for rewards
+                        masks_batch=masks_batch,
+                        data_chunk_length=self.data_chunk_length,
+                        mini_batch_size=len(sample[0]) // self.data_chunk_length if len(sample[0]) > 0 else 1
+                    )
+                    world_model_info.update(world_model_losses)
 
                 value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights \
                     = self.ppo_update(sample, update_actor)
@@ -215,11 +239,23 @@ class R_MAPPO():
                 train_info['actor_grad_norm'] += actor_grad_norm
                 train_info['critic_grad_norm'] += critic_grad_norm
                 train_info['ratio'] += imp_weights.mean()
+                
+                # Add world model training info
+                for key, value in world_model_info.items():
+                    if key not in train_info:
+                        train_info[key] = 0
+                    train_info[key] += value
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 
         for k in train_info.keys():
             train_info[k] /= num_updates
+        
+        # Update world model counter and add statistics
+        if self.world_model_adapter is not None:
+            self.world_model_adapter.update_counter()
+            world_model_stats = self.world_model_adapter.get_world_model_stats()
+            train_info.update(world_model_stats)
  
         return train_info
 
@@ -230,3 +266,79 @@ class R_MAPPO():
     def prep_rollout(self):
         self.policy.actor.eval()
         self.policy.critic.eval()
+        
+    def setup_world_model(self, share_obs_space, act_space, num_agents):
+        """
+        Setup world model after environment information is available.
+        
+        Args:
+            share_obs_space: Shared observation space
+            act_space: Action space
+            num_agents: Number of agents
+        """
+        if self._world_model_args is None:
+            return
+            
+        args = self._world_model_args
+        
+        # Get dimensions from spaces
+        if hasattr(share_obs_space, 'shape'):
+            obs_dim = share_obs_space.shape[0]
+        elif hasattr(share_obs_space, 'n'):
+            obs_dim = share_obs_space.n
+        else:
+            # Handle list of spaces (multi-agent)
+            if isinstance(share_obs_space, list):
+                obs_dim = share_obs_space[0].shape[0] if hasattr(share_obs_space[0], 'shape') else share_obs_space[0].n
+            else:
+                obs_dim = 115  # Default for GRF
+                
+        if hasattr(act_space, 'n'):
+            action_dim = 1  # Discrete action space
+        elif hasattr(act_space, 'shape'):
+            action_dim = act_space.shape[0]  # Continuous action space
+        else:
+            # Handle list of spaces (multi-agent)
+            if isinstance(act_space, list):
+                action_dim = 1 if hasattr(act_space[0], 'n') else act_space[0].shape[0]
+            else:
+                action_dim = 1  # Default discrete
+        
+        self.world_model_adapter = MAPPOWorldModelAdapter(
+            obs_dim=obs_dim,
+            action_dim=action_dim,
+            num_agents=num_agents,
+            hidden_dim=getattr(args, 'world_model_hidden_dim', 256),
+            latent_dim=getattr(args, 'world_model_latent_dim', 128),
+            num_layers=getattr(args, 'world_model_num_layers', 2),
+            learning_rate=getattr(args, 'world_model_lr', 1e-3),
+            device=self.device,
+            train_world_model=getattr(args, 'train_world_model', True),
+            world_model_update_freq=getattr(args, 'world_model_update_freq', 1),
+            max_seq_len=getattr(args, 'world_model_max_seq_len', self.data_chunk_length),
+            predict_reward=getattr(args, 'world_model_predict_reward', True),
+            predict_done=getattr(args, 'world_model_predict_done', False)
+        )
+        print(f"🌍 World Model initialized: obs_dim={obs_dim}, action_dim={action_dim}, num_agents={num_agents}, train={args.train_world_model}")
+    
+    def save_world_model(self, filepath: str):
+        """Save world model checkpoint."""
+        if self.world_model_adapter is not None:
+            self.world_model_adapter.save_world_model(filepath)
+    
+    def load_world_model(self, filepath: str):
+        """Load world model checkpoint."""
+        if self.world_model_adapter is not None:
+            self.world_model_adapter.load_world_model(filepath)
+    
+    def get_world_model_prediction(self, states, actions):
+        """Get world model predictions."""
+        if self.world_model_adapter is not None:
+            return self.world_model_adapter.get_world_model_prediction(states, actions)
+        return {}
+    
+    def rollout_world_model(self, initial_state, actions):
+        """Perform world model rollout."""
+        if self.world_model_adapter is not None:
+            return self.world_model_adapter.rollout_world_model(initial_state, actions)
+        return {}

@@ -93,6 +93,29 @@ def parse_args(args, parser):
     parser.add_argument("--attention_num_heads", type=int, default=4)
     parser.add_argument("--use_transformer_temporal", action='store_true', default=False)
     parser.add_argument("--max_sequence_length", type=int, default=50)
+    
+    # World Model Arguments
+    parser.add_argument("--train_world_model", action="store_true", default=False,
+                        help="whether to train centralized world model alongside MAPPO")
+    parser.add_argument("--world_model_hidden_dim", type=int, default=256,
+                        help="hidden dimension for world model GRU")
+    parser.add_argument("--world_model_latent_dim", type=int, default=128,
+                        help="latent dimension for world model encoders")
+    parser.add_argument("--world_model_num_layers", type=int, default=2,
+                        help="number of GRU layers in world model")
+    parser.add_argument("--world_model_lr", type=float, default=1e-3,
+                        help="learning rate for world model")
+    parser.add_argument("--world_model_update_freq", type=int, default=1,
+                        help="how often to update world model (every N PPO updates)")
+    parser.add_argument("--world_model_max_seq_len", type=int, default=10,
+                        help="maximum sequence length for world model training")
+    parser.add_argument("--world_model_predict_reward", action="store_true", default=True,
+                        help="whether world model should predict rewards")
+    parser.add_argument("--world_model_predict_done", action="store_true", default=False,
+                        help="whether world model should predict done flags")
+    parser.add_argument("--world_model_save_freq", type=int, default=100,
+                        help="how often to save world model checkpoint (episodes)")
+    
     all_args = parser.parse_known_args(args)[0]
 
     return all_args
@@ -115,6 +138,30 @@ def main(args):
         all_args.use_centralized_V = False
     else:
         raise NotImplementedError
+
+    # World model setup and validation
+    if all_args.train_world_model:
+        print("🌍 World Model Training Enabled")
+        print(f"   Hidden Dim: {all_args.world_model_hidden_dim}")
+        print(f"   Latent Dim: {all_args.world_model_latent_dim}")
+        print(f"   Learning Rate: {all_args.world_model_lr}")
+        print(f"   Update Frequency: {all_args.world_model_update_freq}")
+        print(f"   Max Sequence Length: {all_args.world_model_max_seq_len}")
+        print(f"   Predict Rewards: {all_args.world_model_predict_reward}")
+        print(f"   Predict Done: {all_args.world_model_predict_done}")
+        
+        # Ensure world model sequence length doesn't exceed data chunk length
+        if hasattr(all_args, 'data_chunk_length') and all_args.world_model_max_seq_len > all_args.data_chunk_length:
+            print(f"⚠️  Warning: world_model_max_seq_len ({all_args.world_model_max_seq_len}) > data_chunk_length ({all_args.data_chunk_length})")
+            print(f"   Setting world_model_max_seq_len to {all_args.data_chunk_length}")
+            all_args.world_model_max_seq_len = all_args.data_chunk_length
+        
+        # World model works best with recurrent policies
+        if not all_args.use_recurrent_policy:
+            print("⚠️  Warning: World model training is enabled but use_recurrent_policy is False")
+            print("   World model training works best with recurrent policies for sequence modeling")
+    else:
+        print("🌍 World Model Training Disabled")
 
     # cuda
     if all_args.cuda and torch.cuda.is_available():
