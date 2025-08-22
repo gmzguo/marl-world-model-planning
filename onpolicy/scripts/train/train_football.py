@@ -88,7 +88,11 @@ def parse_args(args, parser):
                         help="by default, do not save render video. If set, save video.")
     parser.add_argument("--video_dir", type=str, default="", 
                         help="directory to save videos.")
-                        
+    parser.add_argument("--detailed_obs_size", type=int, default=None, help="detailed observation size")
+    parser.add_argument("--attention_obs_encoding", action='store_true', default=False)
+    parser.add_argument("--attention_num_heads", type=int, default=4)
+    parser.add_argument("--use_transformer_temporal", action='store_true', default=False)
+    parser.add_argument("--max_sequence_length", type=int, default=50)
     all_args = parser.parse_known_args(args)[0]
 
     return all_args
@@ -135,7 +139,7 @@ def main(args):
     if all_args.use_wandb:
         run = wandb.init(config=all_args,
                          project=all_args.env_name,
-                         entity=all_args.wandb_name,
+                         entity=all_args.user_name,
                          notes=socket.gethostname(),
                          name="-".join([
                             all_args.algorithm_name,
