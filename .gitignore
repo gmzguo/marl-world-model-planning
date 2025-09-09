@@ -15,3 +15,4 @@ logs
 .nfs*
 *.so
 world_model_random_training/
+*.gif
