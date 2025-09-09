@@ -77,3 +77,81 @@ class ValueNorm(nn.Module):
         out = out.cpu().numpy()
         
         return out
+
+
+class RewardNorm(nn.Module):
+    """ Normalize reward predictions - similar to ValueNorm but specialized for rewards """
+
+    def __init__(self, beta=0.99999, per_element_update=False, epsilon=1e-5, device=torch.device("cpu")):
+        super(RewardNorm, self).__init__()
+
+        self.epsilon = epsilon
+        self.beta = beta
+        self.per_element_update = per_element_update
+        self.tpdv = dict(dtype=torch.float32, device=device)
+
+        # Rewards are typically scalar, so we track scalar statistics
+        self.running_mean = nn.Parameter(torch.tensor(0.0), requires_grad=False).to(**self.tpdv)
+        self.running_mean_sq = nn.Parameter(torch.tensor(0.0), requires_grad=False).to(**self.tpdv)
+        self.debiasing_term = nn.Parameter(torch.tensor(0.0), requires_grad=False).to(**self.tpdv)
+        
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        self.running_mean.zero_()
+        self.running_mean_sq.zero_()
+        self.debiasing_term.zero_()
+
+    def running_mean_var(self):
+        debiased_mean = self.running_mean / self.debiasing_term.clamp(min=self.epsilon)
+        debiased_mean_sq = self.running_mean_sq / self.debiasing_term.clamp(min=self.epsilon)
+        debiased_var = (debiased_mean_sq - debiased_mean ** 2).clamp(min=1e-2)
+        return debiased_mean, debiased_var
+
+    @torch.no_grad()
+    def update(self, reward_vector):
+        """Update running statistics with new reward data
+        
+        Args:
+            reward_vector: Tensor of rewards with any shape
+        """
+        if type(reward_vector) == np.ndarray:
+            reward_vector = torch.from_numpy(reward_vector)
+        reward_vector = reward_vector.to(**self.tpdv)
+
+        # Flatten rewards to compute global statistics
+        rewards_flat = reward_vector.flatten()
+        batch_mean = rewards_flat.mean()
+        batch_sq_mean = (rewards_flat ** 2).mean()
+
+        if self.per_element_update:
+            batch_size = rewards_flat.numel()
+            weight = self.beta ** batch_size
+        else:
+            weight = self.beta
+
+        self.running_mean.mul_(weight).add_(batch_mean * (1.0 - weight))
+        self.running_mean_sq.mul_(weight).add_(batch_sq_mean * (1.0 - weight))
+        self.debiasing_term.mul_(weight).add_(1.0 * (1.0 - weight))
+
+    def normalize(self, reward_vector):
+        """Normalize rewards using running statistics"""
+        if type(reward_vector) == np.ndarray:
+            reward_vector = torch.from_numpy(reward_vector)
+        reward_vector = reward_vector.to(**self.tpdv)
+
+        mean, var = self.running_mean_var()
+        out = (reward_vector - mean) / torch.sqrt(var)
+        
+        return out
+
+    def denormalize(self, reward_vector):
+        """ Transform normalized rewards back into original distribution """
+        if type(reward_vector) == np.ndarray:
+            reward_vector = torch.from_numpy(reward_vector)
+        reward_vector = reward_vector.to(**self.tpdv)
+
+        mean, var = self.running_mean_var()
+        out = reward_vector * torch.sqrt(var) + mean
+        
+        return out

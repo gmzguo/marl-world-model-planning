@@ -111,11 +111,78 @@ def parse_args(args, parser):
                         help="maximum sequence length for world model training")
     parser.add_argument("--world_model_predict_reward", action="store_true", default=True,
                         help="whether world model should predict rewards")
-    parser.add_argument("--world_model_predict_done", action="store_true", default=False,
+    parser.add_argument("--world_model_predict_done", action="store_true", default=True,
                         help="whether world model should predict done flags")
     parser.add_argument("--world_model_save_freq", type=int, default=100,
                         help="how often to save world model checkpoint (episodes)")
-    
+    parser.add_argument("--use_joint_actions", action="store_true", default=False,
+                        help="whether to use joint actions for world model training")
+    parser.add_argument("--world_model_log_interval", type=int, default=None,
+                        help="logging interval for world model losses (steps). If None, defaults to log_interval // 4")
+    parser.add_argument("--world_model_eval_deterministic_first", action="store_true", default=False,
+                        help="whether world model evaluation should include deterministic action as first candidate")
+    parser.add_argument("--world_model_eval_use_top_k", action="store_true", default=False,
+                        help="whether to use top-k most likely actions instead of sampling for world model evaluation")
+    parser.add_argument("--world_model_reward_loss_weight", type=float, default=1.0,
+                        help="weight for reward prediction loss in world model")
+    parser.add_argument("--world_model_done_loss_weight", type=float, default=0.1,
+                        help="weight for done prediction loss in world model")
+    parser.add_argument("--world_model_eval_candidates", type=int, default=3,
+                        help="number of action candidates per agent for world model evaluation")
+    parser.add_argument("--world_model_eval_num_samples", type=int, default=5,
+                        help="number of samples for stochastic world model evaluation")
+    parser.add_argument("--use_stochastic_world_model", action="store_true", default=False,
+                        help="whether to use stochastic world model instead of deterministic")
+    parser.add_argument("--world_model_stochastic_dim", type=int, default=32,
+                        help="stochastic latent dimension for VAE world model")
+    parser.add_argument("--world_model_beta", type=float, default=1.0,
+                        help="KL divergence weight for stochastic world model")
+    parser.add_argument("--world_model_beta_schedule", type=str, default="constant",
+                        choices=["constant", "linear", "cyclical"],
+                        help="beta scheduling strategy for KL loss")
+    parser.add_argument("--world_model_beta_max", type=float, default=1.0,
+                        help="maximum beta value for scheduling")
+    parser.add_argument("--world_model_beta_min", type=float, default=0.0,
+                        help="minimum beta value for scheduling")
+
+    # Replay Buffer Arguments for World Model Integration
+    parser.add_argument("--world_model_buffer_size", type=int, default=10000,
+                        help="maximum size of world model replay buffer")
+    parser.add_argument("--world_model_max_episode_length", type=int, default=1000,
+                        help="maximum episode length for world model buffer")
+    parser.add_argument("--world_model_frame_stack", type=int, default=1,
+                        help="number of frames to stack for world model observations")
+    parser.add_argument("--world_model_use_per", action="store_true", default=False,
+                        help="whether to use prioritized experience replay for world model")
+    parser.add_argument("--world_model_per_alpha", type=float, default=0.6,
+                        help="alpha parameter for prioritized experience replay")
+    parser.add_argument("--world_model_per_beta", type=float, default=0.4,
+                        help="beta parameter for prioritized experience replay")
+    parser.add_argument("--world_model_normalize_obs", action="store_true", default=False,
+                        help="whether to normalize observations in world model buffer")
+    parser.add_argument("--world_model_normalize_rewards", action="store_true", default=False,
+                        help="whether to normalize rewards in world model buffer")
+    parser.add_argument("--world_model_batch_size", type=int, default=32,
+                        help="batch size for world model training")
+
+    # Integration Testing Arguments
+    parser.add_argument("--world_model_test_mode", action="store_true", default=False,
+                        help="enable test mode for world model integration")
+    parser.add_argument("--world_model_test_episodes", type=int, default=10,
+                        help="number of episodes to collect for testing")
+    parser.add_argument("--world_model_debug_buffer", action="store_true", default=False,
+                        help="enable debug output for replay buffer operations")
+    parser.add_argument("--world_model_disable_training", action="store_true", default=False,
+                        help="disable world model training (only collect data)")
+    parser.add_argument("--world_model_horizon", type=int, default=5,
+                        help="horizon for world model training")
+    parser.add_argument("--world_model_train_epochs", type=int, default=10,
+                        help="number of epochs to train world model per training step")
+    parser.add_argument("--eval_with_pretrained_world_model", action="store_true", default=False,
+                        help="evaluate with world model")
+    parser.add_argument('--world_model_dir', type=str, default=None,
+                       help='Directory containing trained world model')
+
     all_args = parser.parse_known_args(args)[0]
 
     return all_args
@@ -141,14 +208,65 @@ def main(args):
 
     # World model setup and validation
     if all_args.train_world_model:
-        print("🌍 World Model Training Enabled")
+        model_type = "Stochastic" if all_args.use_stochastic_world_model else "Deterministic"
+        print(f"🌍 {model_type} World Model Training Enabled")
         print(f"   Hidden Dim: {all_args.world_model_hidden_dim}")
         print(f"   Latent Dim: {all_args.world_model_latent_dim}")
+        if all_args.use_stochastic_world_model:
+            print(f"   Stochastic Dim: {all_args.world_model_stochastic_dim}")
+            print(f"   Beta (KL weight): {all_args.world_model_beta}")
+            print(f"   Beta Schedule: {all_args.world_model_beta_schedule}")
+            print(f"   Eval Samples: {all_args.wm_eval_num_samples}")
         print(f"   Learning Rate: {all_args.world_model_lr}")
         print(f"   Update Frequency: {all_args.world_model_update_freq}")
         print(f"   Max Sequence Length: {all_args.world_model_max_seq_len}")
         print(f"   Predict Rewards: {all_args.world_model_predict_reward}")
         print(f"   Predict Done: {all_args.world_model_predict_done}")
+        print(f"   Reward Loss Weight: {all_args.world_model_reward_loss_weight}")
+        print(f"   Done Loss Weight: {all_args.world_model_done_loss_weight}")
+        print(f"   Training Epochs: {all_args.world_model_train_epochs}")
+        
+        # World model logging interval
+        if all_args.world_model_log_interval is not None:
+            print(f"   Loss Log Interval: {all_args.world_model_log_interval} steps")
+        else:
+            print(f"   Loss Log Interval: log_interval // 4 (auto-configured)")
+        
+        # World model evaluation settings
+        print(f"   Eval Candidates per Agent: {all_args.world_model_eval_candidates}")
+        print(f"   Eval Use Top-K: {all_args.world_model_eval_use_top_k}")
+        print(f"   Eval Deterministic First: {all_args.world_model_eval_deterministic_first}")
+        if all_args.world_model_eval_use_top_k:
+            print(f"   → Using top-{all_args.world_model_eval_candidates} most likely actions from policy")
+        elif all_args.world_model_eval_deterministic_first:
+            print(f"   → Using deterministic + {all_args.world_model_eval_candidates-1} sampled actions")
+        else:
+            print(f"   → Using {all_args.world_model_eval_candidates} sampled actions (original)")
+
+        # Replay Buffer Parameters
+        # print(f"")
+        # print(f"   🗂️  Replay Buffer Parameters:")
+        # print(f"   Buffer Size: {all_args.world_model_buffer_size}")
+        # print(f"   Max Episode Length: {all_args.world_model_max_episode_length}")
+        # print(f"   Frame Stack: {all_args.world_model_frame_stack}")
+        # print(f"   Use Prioritized ER: {all_args.world_model_use_per}")
+        # if all_args.world_model_use_per:
+        #     print(f"   PER Alpha: {all_args.world_model_per_alpha}")
+        #     print(f"   PER Beta: {all_args.world_model_per_beta}")
+        # print(f"   Normalize Observations: {all_args.world_model_normalize_obs}")
+        # print(f"   Normalize Rewards: {all_args.world_model_normalize_rewards}")
+        # print(f"   Training Batch Size: {all_args.world_model_batch_size}")
+
+        # Integration Testing Parameters
+        if all_args.world_model_test_mode:
+            print(f"")
+            print(f"   🧪 Integration Test Mode:")
+            print(f"   Test Mode: {all_args.world_model_test_mode}")
+            print(f"   Test Episodes: {all_args.world_model_test_episodes}")
+            print(f"   Debug Buffer: {all_args.world_model_debug_buffer}")
+            print(f"   Disable Training: {all_args.world_model_disable_training}")
+            if all_args.world_model_disable_training:
+                print(f"   → Only collecting data, no training")
         
         # Ensure world model sequence length doesn't exceed data chunk length
         if hasattr(all_args, 'data_chunk_length') and all_args.world_model_max_seq_len > all_args.data_chunk_length:

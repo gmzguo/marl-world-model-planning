@@ -93,6 +93,14 @@ from .mappo_integration import (
     MAPPOWorldModelAdapter,
     add_world_model_to_mappo_args
 )
+from .centralized_world_model_replay_buffer import (
+    Episode,
+    CentralizedWorldModelReplayBuffer,
+    WorldModelDataset as WMReplayBufferDataset,
+    WorldModelDataLoader,
+    world_model_collate_fn,
+    create_world_model_dataloader
+)
 
 __version__ = "1.0.0"
 
@@ -100,24 +108,32 @@ __all__ = [
     # Core model
     "GRUWorldModel",
     "WorldModelTrainer",
-    
-    # Data collection
-    "TrajectoryBuffer", 
+
+    # Original data collection
+    "TrajectoryBuffer",
     "DataCollector",
     "WorldModelDataset",
     "collate_variable_length",
-    
+
+    # New centralized replay buffer for off-policy training
+    "Episode",
+    "CentralizedWorldModelReplayBuffer",
+    "WMReplayBufferDataset",  # Renamed to avoid conflict
+    "WorldModelDataLoader",
+    "world_model_collate_fn",
+    "create_world_model_dataloader",
+
     # GRF integration
     "GRFDataCollector",
-    "GRFObservationProcessor", 
+    "GRFObservationProcessor",
     "train_world_model_on_grf",
     "evaluate_world_model",
-    
+
     # Evaluation and visualization
     "WorldModelEvaluator",
-    "WorldModelVisualizer", 
+    "WorldModelVisualizer",
     "generate_evaluation_report",
-    
+
     # MAPPO integration
     "MAPPOWorldModelAdapter",
     "add_world_model_to_mappo_args"

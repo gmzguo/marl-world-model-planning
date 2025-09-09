@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>World Model Comparison</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f0f0f0;
+        }
+        .container {
+            display: flex;
+            justify-content: space-around;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            gap: 20px;
+        }
+        .gif-container {
+            text-align: center;
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .gif-container h2 {
+            margin-top: 0;
+            color: #333;
+        }
+        .gif-container img {
+            max-width: 100%;
+            height: auto;
+            border: 2px solid #ddd;
+            border-radius: 5px;
+        }
+        .actual {
+            border-left: 5px solid #4CAF50;
+        }
+        .predicted {
+            border-left: 5px solid #2196F3;
+        }
+        h1 {
+            text-align: center;
+            color: #333;
+        }
+        .info {
+            text-align: center;
+            margin-bottom: 30px;
+            color: #666;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎬 World Model Prediction Comparison</h1>
+    <div class="info">
+        <p>Episode 0 - Random Actions</p>
+        <p><strong>Left:</strong> Actual Environment | <strong>Right:</strong> World Model Prediction</p>
+    </div>
+    
+    <div class="container">
+        <div class="gif-container actual">
+            <h2>🎯 Actual Environment</h2>
+            <img src="random_world_model_episode_0_actual.gif" alt="Actual Environment">
+        </div>
+        
+        <div class="gif-container predicted">
+            <h2>🤖 World Model Prediction</h2>
+            <img src="random_world_model_episode_0_predicted.gif" alt="World Model Prediction">
+        </div>
+    </div>
+    
+    <div style="text-align: center; margin-top: 30px; color: #666;">
+        <p><em>Compare the accuracy of the world model's predictions against the actual environment behavior</em></p>
+    </div>
+</body>
+</html>

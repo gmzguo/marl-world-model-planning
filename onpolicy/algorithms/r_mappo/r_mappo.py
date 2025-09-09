@@ -4,7 +4,8 @@ import torch.nn as nn
 from onpolicy.utils.util import get_gard_norm, huber_loss, mse_loss
 from onpolicy.utils.valuenorm import ValueNorm
 from onpolicy.algorithms.utils.util import check
-from onpolicy.algorithms.world_model.mappo_integration import MAPPOWorldModelAdapter
+from onpolicy.algorithms.world_model.stochastic_mappo_integration import StochasticMAPPOWorldModelAdapter
+from onpolicy.algorithms.world_model.deterministic_mappo_integration import DeterministicMAPPOWorldModelAdapter
 
 class R_MAPPO():
     """
@@ -40,6 +41,7 @@ class R_MAPPO():
         self._use_valuenorm = args.use_valuenorm
         self._use_value_active_masks = args.use_value_active_masks
         self._use_policy_active_masks = args.use_policy_active_masks
+        self._use_joint_actions = args.use_joint_actions
         
         assert (self._use_popart and self._use_valuenorm) == False, ("self._use_popart and self._use_valuenorm can not be set True simultaneously")
         
@@ -51,7 +53,9 @@ class R_MAPPO():
             self.value_normalizer = None
 
         # Initialize world model adapter (will be set up later with proper dimensions)
+        self.train_world_model = args.train_world_model
         self.world_model_adapter = None
+
         self._world_model_args = args if hasattr(args, 'train_world_model') and args.train_world_model else None
 
     def cal_value_loss(self, values, value_preds_batch, return_batch, active_masks_batch):
@@ -106,14 +110,14 @@ class R_MAPPO():
         :return actor_grad_norm: (torch.Tensor) gradient norm from actor update.
         :return imp_weights: (torch.Tensor) importance sampling weights.
         """
-        if len(sample) == 12:
+        if len(sample) == 14:
             share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
             value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
-            adv_targ, available_actions_batch = sample
+            adv_targ, available_actions_batch, joint_actions_batch,rewards_batch = sample
         else:
             share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
             value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
-            adv_targ, available_actions_batch, _ = sample
+            adv_targ, available_actions_batch, joint_actions_batch,rewards_batch,_ = sample
 
         old_action_log_probs_batch = check(old_action_log_probs_batch).to(**self.tpdv)
         adv_targ = check(adv_targ).to(**self.tpdv)
@@ -194,41 +198,59 @@ class R_MAPPO():
 
         train_info = {}
 
+        # Initialize MAPPO metrics
         train_info['value_loss'] = 0
         train_info['policy_loss'] = 0
         train_info['dist_entropy'] = 0
         train_info['actor_grad_norm'] = 0
         train_info['critic_grad_norm'] = 0
         train_info['ratio'] = 0
+        
+        # Initialize world model metrics
+        if self.world_model_adapter is not None:
+            train_info['world_model_total_loss'] = 0
+            train_info['world_model_reconstruction_loss'] = 0
+            train_info['world_model_kl_loss'] = 0
+            train_info['world_model_reward_loss'] = 0
+            train_info['world_model_done_loss'] = 0
+            train_info['world_model_training_time'] = 0
+            train_info['world_model_skipped'] = 0
+
 
         for _ in range(self.ppo_epoch):
             if self._use_recurrent_policy:
-                data_generator = buffer.recurrent_generator(advantages, self.num_mini_batch, self.data_chunk_length)
+                data_generator = buffer.recurrent_generator(advantages, self.num_mini_batch, self.data_chunk_length, use_joint_actions=self._use_joint_actions)
             elif self._use_naive_recurrent:
                 data_generator = buffer.naive_recurrent_generator(advantages, self.num_mini_batch)
             else:
                 data_generator = buffer.feed_forward_generator(advantages, self.num_mini_batch)
 
+            # world_model_info = {}
+            # if self.world_model_adapter is not None and self.world_model_adapter.should_update_world_model():
+            #     # Train world model using data from its own replay buffer (populated by football runner)
+            #     world_model_losses = self.world_model_adapter.train_world_model_step()
+            #     world_model_info.update(world_model_losses)
+            #     # Add world model training info
+            #     for key, value in world_model_info.items():
+            #         if key not in train_info:
+            #             train_info[key] = 0
+            #         train_info[key] += value
+
             for sample in data_generator:
-                
-                # World model training before PPO update
                 world_model_info = {}
-                if self.world_model_adapter is not None and self.world_model_adapter.should_update_world_model():
-                    # Extract data from sample for world model training
-                    share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
-                    value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
-                    adv_targ, available_actions_batch = sample
-                    
-                    # Train world model using shared observations
-                    world_model_losses = self.world_model_adapter.train_world_model_step(
-                        share_obs_batch=share_obs_batch,
-                        actions_batch=actions_batch,
-                        rewards_batch=return_batch,  # Use returns as proxy for rewards
-                        masks_batch=masks_batch,
-                        data_chunk_length=self.data_chunk_length,
-                        mini_batch_size=len(sample[0]) // self.data_chunk_length if len(sample[0]) > 0 else 1
-                    )
-                    world_model_info.update(world_model_losses)
+                # World model training before PPO update
+                # if self.world_model_adapter is not None and self.world_model_adapter.should_update_world_model():
+                #     share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch, \
+                #     value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch, \
+                #     adv_targ, available_actions_batch, joint_actions_batch,rewards_batch = sample
+                #     world_model_losses = self.world_model_adapter.train_world_model_step(
+                #         share_obs_batch, joint_actions_batch, rewards_batch, masks_batch, self.data_chunk_length,share_obs_batch.shape[0]//self.data_chunk_length 
+                #     )
+                #     # Update world model info
+                #     for key, value in world_model_losses.items():
+                #         if key in train_info:  # Only update metrics we initialized
+                #             train_info[key] += value
+                
 
                 value_loss, critic_grad_norm, policy_loss, dist_entropy, actor_grad_norm, imp_weights \
                     = self.ppo_update(sample, update_actor)
@@ -240,16 +262,27 @@ class R_MAPPO():
                 train_info['critic_grad_norm'] += critic_grad_norm
                 train_info['ratio'] += imp_weights.mean()
                 
-                # Add world model training info
-                for key, value in world_model_info.items():
-                    if key not in train_info:
-                        train_info[key] = 0
-                    train_info[key] += value
 
         num_updates = self.ppo_epoch * self.num_mini_batch
 
-        for k in train_info.keys():
+        # Average MAPPO metrics
+        mappo_keys = ['value_loss', 'policy_loss', 'dist_entropy', 'actor_grad_norm', 'critic_grad_norm', 'ratio']
+        for k in mappo_keys:
             train_info[k] /= num_updates
+
+        # Average world model metrics
+        if self.world_model_adapter is not None:
+            # Count how many times world model was actually updated
+            wm_updates = num_updates - train_info.get('world_model_skipped', 0)
+            if wm_updates > 0:
+                wm_keys = [
+                    'world_model_total_loss', 'world_model_reconstruction_loss',
+                    'world_model_kl_loss', 'world_model_reward_loss',
+                    'world_model_done_loss', 'world_model_training_time'
+                ]
+                for k in wm_keys:
+                    if k in train_info:
+                        train_info[k] /= wm_updates
         
         # Update world model counter and add statistics
         if self.world_model_adapter is not None:
@@ -304,22 +337,59 @@ class R_MAPPO():
             else:
                 action_dim = 1  # Default discrete
         
-        self.world_model_adapter = MAPPOWorldModelAdapter(
-            obs_dim=obs_dim,
-            action_dim=action_dim,
-            num_agents=num_agents,
-            hidden_dim=getattr(args, 'world_model_hidden_dim', 256),
-            latent_dim=getattr(args, 'world_model_latent_dim', 128),
-            num_layers=getattr(args, 'world_model_num_layers', 2),
-            learning_rate=getattr(args, 'world_model_lr', 1e-3),
-            device=self.device,
-            train_world_model=getattr(args, 'train_world_model', True),
-            world_model_update_freq=getattr(args, 'world_model_update_freq', 1),
-            max_seq_len=getattr(args, 'world_model_max_seq_len', self.data_chunk_length),
-            predict_reward=getattr(args, 'world_model_predict_reward', True),
-            predict_done=getattr(args, 'world_model_predict_done', False)
-        )
-        print(f"🌍 World Model initialized: obs_dim={obs_dim}, action_dim={action_dim}, num_agents={num_agents}, train={args.train_world_model}")
+        # Use stochastic world model adapter
+        # from onpolicy.algorithms.world_model.stochastic_mappo_integration import StochasticMAPPOWorldModelAdapter
+        if self._world_model_args.use_stochastic_world_model:
+            self.world_model_adapter = StochasticMAPPOWorldModelAdapter(
+                obs_dim=obs_dim,
+                action_dim=action_dim,
+                num_agents=num_agents,
+                hidden_dim=getattr(args, 'world_model_hidden_dim', 256),
+                latent_dim=getattr(args, 'world_model_latent_dim', 128),
+                stochastic_dim=getattr(args, 'world_model_stochastic_dim', 32),
+                num_layers=getattr(args, 'world_model_num_layers', 2),
+                learning_rate=getattr(args, 'world_model_lr', 1e-3),
+                device=self.device,
+                train_world_model=getattr(args, 'train_world_model', True),
+                world_model_update_freq=getattr(args, 'world_model_update_freq', 1),
+                max_seq_len=getattr(args, 'world_model_max_seq_len', self.data_chunk_length),
+                predict_reward=getattr(args, 'world_model_predict_reward', True),
+                predict_done=getattr(args, 'world_model_predict_done', True),
+                reward_loss_weight=getattr(args, 'world_model_reward_loss_weight', 1.0),
+                done_loss_weight=getattr(args, 'world_model_done_loss_weight', 0.1),
+                beta=getattr(args, 'world_model_beta', 1.0),
+                beta_schedule=getattr(args, 'world_model_beta_schedule', 'constant'),
+                beta_max=getattr(args, 'world_model_beta_max', 1.0),
+                beta_min=getattr(args, 'world_model_beta_min', 0.0),
+                num_samples_inference=getattr(args, 'world_model_num_samples_inference', 10),
+                use_reward_norm=getattr(args, 'world_model_use_reward_norm', True),
+                reward_norm_beta=getattr(args, 'world_model_reward_norm_beta', 0.99999)
+            )
+        else:
+            
+            self.world_model_adapter = DeterministicMAPPOWorldModelAdapter(
+                obs_dim=obs_dim,
+                action_dim=action_dim,
+                num_agents=num_agents,
+                hidden_dim=getattr(args, 'world_model_hidden_dim', 256),
+                latent_dim=getattr(args, 'world_model_latent_dim', 128),
+                num_layers=getattr(args, 'world_model_num_layers', 2),
+                learning_rate=getattr(args, 'world_model_lr', 1e-3),
+                device=self.device,
+                train_world_model=getattr(args, 'train_world_model', True),
+                world_model_update_freq=getattr(args, 'world_model_update_freq', 1),
+                max_seq_len=getattr(args, 'world_model_max_seq_len', self.data_chunk_length),
+                predict_reward=getattr(args, 'world_model_predict_reward', True),
+                predict_done=getattr(args, 'world_model_predict_done', True),
+                reward_loss_weight=getattr(args, 'world_model_reward_loss_weight', 1.0),
+                done_loss_weight=getattr(args, 'world_model_done_loss_weight', 0.1),
+                dropout=getattr(args, 'world_model_dropout', 0.1)
+            )
+
+        model_type = "Stochastic" if args.use_stochastic_world_model else "Deterministic"
+        print(f"🌍 {model_type} World Model initialized: obs_dim={obs_dim}, action_dim={action_dim}, num_agents={num_agents}, train={args.train_world_model}")
+        print(f"   Buffer size: {getattr(args, 'world_model_buffer_size', 10000)}, Use PER: {getattr(args, 'world_model_use_per', True)}")
+        print(f"   Batch size: {getattr(args, 'world_model_batch_size', 32)}, Update freq: {getattr(args, 'world_model_update_freq', 1)}")
     
     def save_world_model(self, filepath: str):
         """Save world model checkpoint."""

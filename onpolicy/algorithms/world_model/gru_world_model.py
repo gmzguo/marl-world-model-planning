@@ -6,6 +6,7 @@ This module implements a centralized world model that can:
 2. Process joint action spaces from multiple agents
 3. Predict next global states
 4. Work with both global observations (GRF) and local observations (SMACv2)
+5. Handle discrete actions using learned embeddings (e.g., 19 actions per agent in football)
 """
 
 import torch
@@ -39,9 +40,20 @@ class GRUWorldModel(nn.Module):
         predict_reward: bool = True,
         predict_done: bool = True,
         dropout: float = 0.1,
-        device: str = "cuda" if torch.cuda.is_available() else "cpu"
+        reward_loss_weight: float = 1.0,
+        done_loss_weight: float = 0.1,
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
+        # Action embedding parameters for discrete actions
+        use_action_embedding: bool = True,
+        action_embedding_dim: int = 64
     ):
         super(GRUWorldModel, self).__init__()
+        
+        # Convert device string to torch.device
+        self.device = torch.device(device)
+        
+        # Move model to specified device
+        self.to(self.device)
         
         self.obs_dim = obs_dim
         self.action_dim = action_dim
@@ -52,7 +64,10 @@ class GRUWorldModel(nn.Module):
         self.max_seq_len = max_seq_len
         self.predict_reward = predict_reward
         self.predict_done = predict_done
-        self.device = device
+        self.reward_loss_weight = reward_loss_weight
+        self.done_loss_weight = done_loss_weight
+        self.use_action_embedding = use_action_embedding
+        self.action_embedding_dim = action_embedding_dim
         
         # State encoder: maps observations to latent space
         self.state_encoder = nn.Sequential(
@@ -63,16 +78,36 @@ class GRUWorldModel(nn.Module):
             nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_dim, latent_dim)
-        )
+        ).to(self.device)
         
         # Action encoder: maps joint actions to latent space
-        joint_action_dim = num_agents * action_dim
-        self.action_encoder = nn.Sequential(
-            nn.Linear(joint_action_dim, hidden_dim // 2),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim // 2, latent_dim // 2)
-        )
+        if use_action_embedding:
+            # For discrete actions, each agent has 'action_dim' possible actions
+            # action_dim represents the number of discrete actions each agent can take (e.g., 19 for football)
+            # Create one embedding layer per agent, where each embedding maps action_dim discrete actions to embedding vectors
+            self.action_embeddings = nn.ModuleList([
+                nn.Embedding(action_dim, action_embedding_dim)  # vocab_size=action_dim (e.g., 19), embed_dim=action_embedding_dim
+                for _ in range(num_agents)
+            ]).to(self.device)
+            
+            # Combine embeddings with a linear layer
+            total_action_embedding_dim = num_agents * action_embedding_dim
+            self.action_encoder = nn.Sequential(
+                nn.Linear(total_action_embedding_dim, hidden_dim // 2),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim // 2, latent_dim // 2)
+            ).to(self.device)
+        else:
+            # For continuous actions, use direct linear encoding
+            joint_action_dim = num_agents * action_dim
+            self.action_encoder = nn.Sequential(
+                nn.Linear(joint_action_dim, hidden_dim // 2),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim // 2, latent_dim // 2)
+            ).to(self.device)
+            self.action_embeddings = None
         
         # GRU core for temporal modeling
         gru_input_dim = latent_dim + latent_dim // 2  # state + action latents
@@ -82,7 +117,7 @@ class GRUWorldModel(nn.Module):
             num_layers=num_layers,
             batch_first=True,
             dropout=dropout if num_layers > 1 else 0
-        )
+        ).to(self.device)
         
         # State decoder: predicts next state
         self.state_decoder = nn.Sequential(
@@ -93,7 +128,7 @@ class GRUWorldModel(nn.Module):
             nn.ReLU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_dim, obs_dim)
-        )
+        ).to(self.device)
         
         # Optional reward predictor
         if predict_reward:
@@ -101,8 +136,8 @@ class GRUWorldModel(nn.Module):
                 nn.Linear(hidden_dim, hidden_dim // 2),
                 nn.ReLU(),
                 nn.Dropout(dropout),
-                nn.Linear(hidden_dim // 2, num_agents)  # Per-agent rewards
-            )
+                nn.Linear(hidden_dim // 2, 1)  # Single global reward for centralized environments
+            ).to(self.device)
         
         # Optional done predictor
         if predict_done:
@@ -112,7 +147,7 @@ class GRUWorldModel(nn.Module):
                 nn.Dropout(dropout),
                 nn.Linear(hidden_dim // 2, 1),
                 nn.Sigmoid()
-            )
+            ).to(self.device)
         
         # Initialize weights
         self.apply(self._init_weights)
@@ -141,13 +176,15 @@ class GRUWorldModel(nn.Module):
         
         Args:
             states: (batch_size, seq_len, obs_dim) - sequence of states
-            actions: (batch_size, seq_len, num_agents * action_dim) - sequence of joint actions
+            actions: For discrete actions: (batch_size, seq_len, num_agents) - integer indices 0 to action_dim-1
+                    For continuous actions: (batch_size, seq_len, num_agents * action_dim) - float values
+                    Where action_dim is the number of possible discrete actions (e.g., 19 for football)
             hidden: (num_layers, batch_size, hidden_dim) - initial hidden state
             
         Returns:
             Dictionary containing:
             - next_states: (batch_size, seq_len, obs_dim) - predicted next states
-            - rewards: (batch_size, seq_len, num_agents) - predicted rewards (if enabled)
+            - rewards: (batch_size, seq_len, 1) - predicted global rewards (if enabled)
             - dones: (batch_size, seq_len, 1) - predicted done flags (if enabled)
             - hidden: (num_layers, batch_size, hidden_dim) - final hidden state
         """
@@ -157,8 +194,33 @@ class GRUWorldModel(nn.Module):
         state_latents = self.state_encoder(states.reshape(-1, self.obs_dim))
         state_latents = state_latents.reshape(batch_size, seq_len, self.latent_dim)
         
-        action_latents = self.action_encoder(actions.reshape(-1, self.num_agents * self.action_dim))
-        action_latents = action_latents.reshape(batch_size, seq_len, self.latent_dim // 2)
+        # Encode actions using embeddings for discrete actions
+        if self.use_action_embedding:
+            # actions shape: (batch_size, seq_len, num_agents) for discrete actions
+            # Each value is an integer from 0 to action_dim-1 (e.g., 0-18 for 19 possible actions)
+            # Reshape to process all timesteps at once
+            actions_flat = actions.reshape(batch_size * seq_len, self.num_agents).long()  # Convert to long for embedding
+            
+            # Get embeddings for each agent
+            embedded_actions = []
+            for agent_idx in range(self.num_agents):
+                # Get actions for this agent: (batch_size * seq_len,)
+                agent_actions = actions_flat[:, agent_idx]  # Shape: (batch_size * seq_len,)
+                
+                # Embed the actions (each action is an integer index 0 to action_dim-1)
+                agent_embeddings = self.action_embeddings[agent_idx](agent_actions)  # Shape: (batch_size * seq_len, action_embedding_dim)
+                embedded_actions.append(agent_embeddings)
+            
+            # Concatenate all agent embeddings
+            joint_action_embeddings = torch.cat(embedded_actions, dim=-1)  # Shape: (batch_size * seq_len, num_agents * action_embedding_dim)
+            
+            # Pass through action encoder
+            action_latents = self.action_encoder(joint_action_embeddings)
+            action_latents = action_latents.reshape(batch_size, seq_len, self.latent_dim // 2)
+        else:
+            # For continuous actions, use direct encoding
+            action_latents = self.action_encoder(actions.reshape(-1, self.num_agents * self.action_dim))
+            action_latents = action_latents.reshape(batch_size, seq_len, self.latent_dim // 2)
         
         # Combine state and action latents
         gru_input = torch.cat([state_latents, action_latents], dim=-1)
@@ -178,7 +240,7 @@ class GRUWorldModel(nn.Module):
         # Optional predictions
         if self.predict_reward:
             rewards = self.reward_predictor(gru_output.reshape(-1, self.hidden_dim))
-            rewards = rewards.reshape(batch_size, seq_len, self.num_agents)
+            rewards = rewards.reshape(batch_size, seq_len, 1)  # Single global reward
             result['rewards'] = rewards
             
         if self.predict_done:
@@ -199,7 +261,9 @@ class GRUWorldModel(nn.Module):
         
         Args:
             state: (batch_size, obs_dim) - current state
-            action: (batch_size, num_agents * action_dim) - joint action
+            action: For discrete actions: (batch_size, num_agents) - integer indices 0 to action_dim-1
+                   For continuous actions: (batch_size, num_agents * action_dim) - float values
+                   Where action_dim is the number of possible discrete actions (e.g., 19 for football)
             hidden: (num_layers, batch_size, hidden_dim) - hidden state
             
         Returns:
@@ -217,7 +281,7 @@ class GRUWorldModel(nn.Module):
         
         reward = predictions.get('rewards', None)
         if reward is not None:
-            reward = reward.squeeze(1)
+            reward = reward.squeeze(1)  # Remove sequence dimension: [batch_size, 1]
             
         done = predictions.get('dones', None)
         if done is not None:
@@ -236,7 +300,9 @@ class GRUWorldModel(nn.Module):
         
         Args:
             initial_state: (batch_size, obs_dim) - starting state
-            actions: (batch_size, rollout_length, num_agents * action_dim) - action sequence
+            actions: For discrete actions: (batch_size, rollout_length, num_agents) - integer indices 0 to action_dim-1
+                    For continuous actions: (batch_size, rollout_length, num_agents * action_dim) - float values
+                    Where action_dim is the number of possible discrete actions (e.g., 19 for football)
             hidden: (num_layers, batch_size, hidden_dim) - initial hidden state
             
         Returns:
@@ -350,9 +416,9 @@ class GRUWorldModel(nn.Module):
         # Total loss
         total_loss = losses['state_loss']
         if 'reward_loss' in losses:
-            total_loss += 0.1 * losses['reward_loss']  # Weight reward loss less
+            total_loss += self.reward_loss_weight * losses['reward_loss']
         if 'done_loss' in losses:
-            total_loss += 0.1 * losses['done_loss']  # Weight done loss less
+            total_loss += self.done_loss_weight * losses['done_loss']
             
         losses['total_loss'] = total_loss
         
@@ -367,7 +433,9 @@ class WorldModelTrainer:
         model: GRUWorldModel,
         learning_rate: float = 1e-3,
         weight_decay: float = 1e-5,
-        grad_clip: float = 1.0
+        grad_clip: float = 1.0,
+        reward_loss_weight: Optional[float] = None,
+        done_loss_weight: Optional[float] = None
     ):
         self.model = model
         self.optimizer = torch.optim.Adam(
@@ -380,6 +448,12 @@ class WorldModelTrainer:
         )
         self.grad_clip = grad_clip
         
+        # Override model loss weights if provided
+        if reward_loss_weight is not None:
+            self.model.reward_loss_weight = reward_loss_weight
+        if done_loss_weight is not None:
+            self.model.done_loss_weight = done_loss_weight
+        
     def train_step(
         self,
         states: torch.Tensor,
@@ -387,15 +461,22 @@ class WorldModelTrainer:
         next_states: torch.Tensor,
         rewards: Optional[torch.Tensor] = None,
         dones: Optional[torch.Tensor] = None,
-        mask: Optional[torch.Tensor] = None
+        mask: Optional[torch.Tensor] = None,
+        hidden: Optional[torch.Tensor] = None
     ) -> Dict[str, float]:
-        """Perform one training step."""
+        """Perform one training step with proper hidden state management."""
         
         self.model.train()
         self.optimizer.zero_grad()
         
-        # Forward pass
-        predictions = self.model(states, actions)
+        # Forward pass WITH HIDDEN STATES
+        # If no hidden state provided, let the model initialize with zeros
+        if hidden is not None:
+            predictions = self.model(states, actions, hidden=hidden)
+        else:
+            # For sequence training, we should maintain hidden states across sequences
+            # But for mini-batch training, we can start fresh
+            predictions = self.model(states, actions)
         
         # Prepare targets
         targets = {'next_states': next_states}

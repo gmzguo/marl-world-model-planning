@@ -47,7 +47,6 @@ class SharedReplayBuffer(object):
 
         if type(obs_shape[-1]) == list:
             obs_shape = obs_shape[:1]
-
         if type(share_obs_shape[-1]) == list:
             share_obs_shape = share_obs_shape[:1]
 
@@ -495,8 +494,8 @@ class SharedReplayBuffer(object):
             yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch,\
                   value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch,\
                   adv_targ, available_actions_batch
-
-    def recurrent_generator(self, advantages, num_mini_batch, data_chunk_length):
+            
+    def recurrent_generator(self, advantages, num_mini_batch, data_chunk_length, use_joint_actions = False):
         """
         Yield training data for chunked RNN training.
         :param advantages: (np.ndarray) advantage estimates.
@@ -531,6 +530,7 @@ class SharedReplayBuffer(object):
         rnn_states_critic = self.rnn_states_critic[:-1].transpose(1, 2, 0, 3, 4).reshape(-1,
                                                                                          *self.rnn_states_critic.shape[
                                                                                           3:])
+        rewards = _cast(self.rewards)
 
         if self.available_actions is not None:
             available_actions = _cast(self.available_actions[:-1])
@@ -548,6 +548,8 @@ class SharedReplayBuffer(object):
             active_masks_batch = []
             old_action_log_probs_batch = []
             adv_targ = []
+            joint_actions_batch = []
+            rewards_batch = []
 
             for index in indices:
 
@@ -568,9 +570,24 @@ class SharedReplayBuffer(object):
                 rnn_states_batch.append(rnn_states[ind])
                 rnn_states_critic_batch.append(rnn_states_critic[ind])
 
+                if use_joint_actions:
+                    env_id = ind //(episode_length * num_agents)
+                    timestep_start = ind % episode_length
+                    # timestep_end = (ind + data_chunk_length) % episode_length
+                    # agent_id = (ind % (episode_length * num_agents)) // episode_length
+                    joint_actions = self.actions[timestep_start:timestep_start + data_chunk_length, env_id, :, :] #[L,M, action_dim]
+                    joint_actions = joint_actions.reshape(data_chunk_length, -1)
+                    joint_actions_batch.append(joint_actions)
+                    rewards_batch.append(rewards[ind:ind + data_chunk_length])
+                    
+
+
             L, N = data_chunk_length, mini_batch_size
 
-            # These are all from_numpys of size (L, N, Dim)           
+            # These are all from_numpys of size (L, N, Dim)
+            if use_joint_actions:
+                joint_actions_batch = np.stack(joint_actions_batch, axis=1)
+                rewards_batch = np.stack(rewards_batch, axis=1)
             share_obs_batch = np.stack(share_obs_batch, axis=1)
             obs_batch = np.stack(obs_batch, axis=1)
 
@@ -589,6 +606,10 @@ class SharedReplayBuffer(object):
             rnn_states_critic_batch = np.stack(rnn_states_critic_batch).reshape(N, *self.rnn_states_critic.shape[3:])
 
             # Flatten the (L, N, ...) from_numpys to (L * N, ...)
+            if use_joint_actions:
+                joint_actions_batch = _flatten(L, N, joint_actions_batch)
+                rewards_batch = _flatten(L, N, rewards_batch)
+                
             share_obs_batch = _flatten(L, N, share_obs_batch)
             obs_batch = _flatten(L, N, obs_batch)
             actions_batch = _flatten(L, N, actions_batch)
@@ -605,4 +626,4 @@ class SharedReplayBuffer(object):
 
             yield share_obs_batch, obs_batch, rnn_states_batch, rnn_states_critic_batch, actions_batch,\
                   value_preds_batch, return_batch, masks_batch, active_masks_batch, old_action_log_probs_batch,\
-                  adv_targ, available_actions_batch
+                  adv_targ, available_actions_batch, joint_actions_batch,rewards_batch

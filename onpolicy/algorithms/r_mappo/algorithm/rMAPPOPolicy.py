@@ -72,6 +72,24 @@ class R_MAPPOPolicy:
 
         values, rnn_states_critic = self.critic(cent_obs, rnn_states_critic, masks)
         return values, actions, action_log_probs, rnn_states_actor, rnn_states_critic
+    
+    def get_action_probs(self, obs, rnn_states_actor, masks, available_actions=None):
+        """
+        Get action probabilities for all possible actions without sampling.
+        Useful for MCTS expansion to find highest prior unexplored actions efficiently.
+        
+        :param obs (np.ndarray): local agent inputs to the actor.
+        :param rnn_states_actor: (np.ndarray) if actor is RNN, RNN states for actor.
+        :param masks: (np.ndarray) denotes points at which RNN states should be reset.
+        :param available_actions: (np.ndarray) denotes which actions are available to agent
+        
+        :return action_probs: (torch.Tensor) probabilities for all actions.
+        :return rnn_states_actor: (torch.Tensor) updated actor network RNN states.
+        """
+        actor_features = self.actor.base(obs)
+        actor_features, rnn_states = self.actor.rnn(actor_features, rnn_states_actor, masks)
+        action_probs = self.actor.act.get_probs(actor_features, available_actions)
+        return action_probs, rnn_states_actor
 
     def get_values(self, cent_obs, rnn_states_critic, masks):
         """

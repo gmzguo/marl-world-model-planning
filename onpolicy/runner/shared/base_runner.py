@@ -92,7 +92,9 @@ class Runner(object):
             self.trainer = TrainAlgo(self.all_args, self.policy, device = self.device)
         
         # Setup world model if enabled (after trainer creation but before buffer)
-        if hasattr(self.trainer, 'setup_world_model'):
+        if self.trainer.train_world_model:
+            # Pass external buffer if this runner has one (e.g., FootballRunner)
+            # external_buffer = getattr(self, 'world_model_buffer', None)
             self.trainer.setup_world_model(share_observation_space, self.envs.action_space[0], self.num_agents)
         
         # buffer
@@ -153,6 +155,8 @@ class Runner(object):
             torch.save(policy_actor.state_dict(), str(self.save_dir) + "/actor.pt")
             policy_critic = self.trainer.policy.critic
             torch.save(policy_critic.state_dict(), str(self.save_dir) + "/critic.pt")
+            if self.trainer.train_world_model:
+                self.trainer.save_world_model(str(self.save_dir) + "/world_model.pt")
 
     def restore(self, model_dir):
         """Restore policy's networks from a saved model."""
@@ -164,6 +168,8 @@ class Runner(object):
             if not self.all_args.use_render:
                 policy_critic_state_dict = torch.load(str(self.model_dir) + '/critic.pt')
                 self.policy.critic.load_state_dict(policy_critic_state_dict)
+            if self.trainer.train_world_model:
+                self.trainer.load_world_model(str(self.model_dir) + "/world_model.pt")
 
     def log_train(self, train_infos, total_num_steps):
         """
